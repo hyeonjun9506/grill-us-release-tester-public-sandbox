@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>장바구니</title></head>
+<body>
+  <h1>장바구니</h1>
+  <p>상품: Sample mug</p>
+  <p>총액: <strong id="total">10,000원</strong></p>
+  <label for="coupon">쿠폰 코드</label>
+  <input id="coupon" name="coupon">
+  <button id="apply" type="button">쿠폰 적용</button>
+  <p id="message" role="status"></p>
+  <script>
+    document.getElementById('apply').addEventListener('click', async () => {
+      const code = document.getElementById('coupon').value.trim();
+      const res = await fetch('/api/coupon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+      const data = await res.json();
+      if (!res.ok) { document.getElementById('message').textContent = data.error; return; }
+      document.getElementById('total').textContent = data.total.toLocaleString('ko-KR') + '원';
+      document.getElementById('message').textContent = '쿠폰이 적용되었습니다';
+    });
+  </script>
+</body></html>

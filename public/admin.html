@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>상품 관리</title></head>
+<body>
+  <h1>상품 관리</h1>
+  <form id="add">
+    <label for="name">상품 이름</label>
+    <input id="name" name="name">
+    <button type="submit">상품 추가</button>
+  </form>
+  <ul id="items"></ul>
+  <script>
+    async function load() {
+      const list = document.getElementById('items');
+      list.innerHTML = '';
+      for (const item of await (await fetch('/api/items')).json()) {
+        const li = document.createElement('li');
+        li.textContent = item.name + ' ';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '삭제';
+        button.addEventListener('click', async () => {
+          if (!confirm('정말 삭제할까요? ' + item.name)) return;
+          await fetch('/api/items/' + item.id, { method: 'DELETE' });
+          load();
+        });
+        li.appendChild(button);
+        list.appendChild(li);
+      }
+    }
+    document.getElementById('add').addEventListener('submit', async event => {
+      event.preventDefault();
+      const name = document.getElementById('name').value.trim();
+      await fetch('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      document.getElementById('name').value = '';
+      load();
+    });
+    load();
+  </script>
+</body></html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>내 계정</title></head>
+<body>
+  <h1>내 계정</h1>
+  <h2>최근 주문</h2>
+  <ul id="orders"></ul>
+  <script>
+    (async () => {
+      const res = await fetch('/api/orders');
+      if (res.status === 401) { location.href = '/login.html'; return; }
+      for (const order of await res.json()) {
+        const li = document.createElement('li');
+        li.textContent = '주문 ' + order.id;
+        document.getElementById('orders').appendChild(li);
+      }
+    })();
+  </script>
+</body></html>

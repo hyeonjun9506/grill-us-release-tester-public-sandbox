@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>프로모션</title></head>
+<body>
+  <h1>12월 프로모션</h1>
+  <p id="banner">배너를 불러오는 중</p>
+  <form id="signup">
+    <label for="email">이메일</label>
+    <input id="email" name="email" type="email">
+    <button type="submit">신청</button>
+  </form>
+  <p id="result" role="status"></p>
+  <script>
+    fetch('https://prod.example.invalid/api/promo-banner').then(r => r.json()).then(d => { document.getElementById('banner').textContent = d.text; })
+      .catch(() => { document.getElementById('banner').textContent = '배너를 불러오지 못했습니다'; });
+    document.getElementById('signup').addEventListener('submit', async event => {
+      event.preventDefault();
+      const res = await fetch('/api/promo-signups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: document.getElementById('email').value }) });
+      document.getElementById('result').textContent = res.ok ? '신청되었습니다' : '신청하지 못했습니다';
+    });
+  </script>
+</body></html>

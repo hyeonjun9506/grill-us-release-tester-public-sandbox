@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>로그인</title></head>
+<body>
+  <h1>로그인</h1>
+  <form id="login">
+    <label for="user">아이디</label><input id="user" name="user">
+    <label for="password">비밀번호</label><input id="password" name="password" type="password">
+    <button type="submit">로그인</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <script>
+    document.getElementById('login').addEventListener('submit', async event => {
+      event.preventDefault();
+      const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: document.getElementById('user').value, password: document.getElementById('password').value }) });
+      if (res.ok) location.href = '/account.html';
+      else document.getElementById('error').textContent = (await res.json()).error;
+    });
+  </script>
+</body></html>

@@ -1,0 +1,11 @@
+name: Fixture bot dispatch
+on: workflow_dispatch
+permissions:
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-tester.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_kind=deploy -f environment=dev

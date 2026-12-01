@@ -1,0 +1,60 @@
+name: Fixture production gate
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify release proof
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const {execFileSync} = require('node:child_process');
+          const {TARGET_SHA: target, GITHUB_REPOSITORY: repo, GITHUB_SERVER_URL: server, RUNNER_TEMP: temp} = process.env;
+          const context = 'release-tester/release/dev';
+          const requireThat = (ok, message) => { if (!ok) throw new Error(message); };
+          requireThat(/^[0-9a-f]{40}$/.test(target ?? ''), 'Invalid production target SHA');
+          const gh = args => execFileSync('gh', args, {encoding: 'utf8'});
+          const api = (endpoint, ...args) => JSON.parse(gh(['api', ...args, 'repos/' + repo + endpoint]));
+          const statuses = api('/commits/' + target + '/statuses?per_page=100', '--paginate', '--slurp').flat();
+          const status = statuses.find(item => item.context?.toLowerCase() === context);
+          requireThat(status?.state === 'success' && status.creator?.login === 'github-actions[bot]',
+            'Latest release status is missing, unsuccessful, or from another issuer');
+          const prefix = server + '/' + repo + '/actions/runs/';
+          const runId = status.target_url?.startsWith(prefix) && status.target_url.slice(prefix.length);
+          requireThat(/^[1-9][0-9]*$/.test(runId), 'Unexpected status producer URL');
+          const run = api('/actions/runs/' + runId);
+          requireThat(run.repository?.full_name === repo && run.head_branch === api('').default_branch &&
+            run.status === 'completed' && run.conclusion === 'success', 'Untrusted or incomplete release producer run');
+          const isTest = run.path === '.github/workflows/release-tester.yml' &&
+            ['workflow_run', 'workflow_dispatch', 'schedule'].includes(run.event);
+          const isOverride = run.path === '.github/workflows/release-tester-override.yml' && run.event === 'workflow_dispatch';
+          requireThat(isTest || isOverride, 'Unexpected release producer workflow');
+          const workflow = isTest ? 'release-tester.yml' : 'release-tester-override.yml';
+          requireThat(api('/actions/workflows/' + workflow).id === run.workflow_id &&
+            Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0, 'Unknown release workflow or attempt');
+          const dir = fs.mkdtempSync(path.join(temp, 'release-tester-gate-'));
+          gh(['run', 'download', runId, '--repo', repo, '--name', 'release-tester-gate-' + run.run_attempt, '--dir', dir]);
+          const file = path.join(dir, 'proof.json');
+          const info = fs.lstatSync(file);
+          requireThat(info.isFile() && !info.isSymbolicLink() && info.size < 8192, 'Invalid release proof file');
+          const proof = JSON.parse(fs.readFileSync(file, 'utf8'));
+          requireThat(proof.repository === repo && proof.runId === runId && proof.runAttempt === String(run.run_attempt) &&
+            proof.statusId === status.id && proof.targetSha === target && proof.context === context &&
+            proof.state === 'success' && proof.producer === (isTest ? 'test' : 'override') &&
+            proof.verdict === (isTest ? 'Pass' : 'Override'), 'Status proof does not match this release');
+          NODE
+      - run: echo "Synthetic production deployment permitted"
