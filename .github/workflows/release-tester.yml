@@ -310,7 +310,7 @@ jobs:
         env:
           CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1'
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           allowed_bots: 'github-actions[bot]'
           prompt: ${{ steps.prepare.outputs.prompt }}
