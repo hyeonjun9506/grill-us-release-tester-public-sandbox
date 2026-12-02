@@ -52,7 +52,7 @@
 
 ## CI
 
-- Host: claude
+- Host: codex
 - Deploy Workflow: Deploy dev
 - Schedule Full: off
 
