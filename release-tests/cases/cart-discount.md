@@ -2,12 +2,12 @@
 
 - ID: cart-discount
 - Priority: core
-- Changes: none
+- Changes: 1c95994
 - Screens: /cart.html
 - Account Role: none
 - Data: none
 - Forbidden Actions: none
-- Updated: 2026-12-01 0a91624
+- Updated: 2026-12-01 1c95994
 
 ## Steps
 
