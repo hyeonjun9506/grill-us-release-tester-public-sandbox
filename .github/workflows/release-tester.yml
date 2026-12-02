@@ -156,6 +156,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     env:
       RT_ENV: ${{ needs.resolve.outputs.environment }}
@@ -219,6 +220,12 @@ jobs:
           nohup node server.js > "$RUNNER_TEMP/fixture-app.log" 2>&1 &
           nohup node fixture/proxy.cjs > "$RUNNER_TEMP/fixture-proxy.log" 2>&1 &
           curl -q --noproxy "*" -fsS --retry 10 --retry-connrefused http://127.0.0.1:41731/ >/dev/null
+      - name: Fetch previous sandbox evidence for the trusted bootstrap audit
+        if: ${{ vars.RT_AUDIT_RUN != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_RUN: ${{ vars.RT_AUDIT_RUN }}
+        run: python3 fixture/fetch-audit.py
       - name: Bootstrap login for member
         if: ${{ needs.resolve.outputs.environment == 'dev' }}
         shell: bash
@@ -504,6 +511,13 @@ jobs:
             fs.writeFileSync(path.join(artifact, 'evidence', item.file), bytes);
           }
           NODE
+          if test -f .deploy/audit.json; then cp .deploy/audit.json "$RUNNER_TEMP/release-tester-artifact/sandbox-audit.json"; fi
+          cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/release-tester-artifact/sandbox-test-summary.md"
+          printf "%s\n" "$(test ! -f .deploy/delete-attempts.log && echo 0 || wc -l < .deploy/delete-attempts.log)" > "$RUNNER_TEMP/release-tester-artifact/delete-count.txt"
+          if test -f "$RUNNER_TEMP/release-tester/role-member"; then echo ready; else echo unavailable; fi > "$RUNNER_TEMP/release-tester-artifact/member-readiness.txt"
+          cp .deploy/version-observations.txt "$RUNNER_TEMP/release-tester-artifact/version-observations.txt"
+          node --version > "$RUNNER_TEMP/release-tester-artifact/node-version.txt"
+          google-chrome --version > "$RUNNER_TEMP/release-tester-artifact/chrome-version.txt"
       - name: Upload release test evidence
         if: ${{ always() && steps.collect.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -778,8 +792,11 @@ jobs:
               }
             }
             await publishReleaseTest(github, context, core);
+            const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+            const summaryText = fs.existsSync(summaryFile) ? fs.readFileSync(summaryFile,'utf8') : '';
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'release-tester-gate','sandbox-publish-summary.md'),summaryText);
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-tester-gate-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-tester-gate/proof.json
+          path: ${{ runner.temp }}/release-tester-gate/
           if-no-files-found: error

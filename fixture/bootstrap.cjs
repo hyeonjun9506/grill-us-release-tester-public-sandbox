@@ -55,6 +55,15 @@ async function login() {
     fs.writeFileSync(verifier,crypto.createHash('sha256').update(JSON.stringify(secret)).digest('hex'),{mode:0o600,flag:'wx'});
     const ok=await evalPage('(async()=>{const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify('+JSON.stringify({user:secret[0],password:secret[1]})+')});return r.ok && (await fetch("/api/orders")).ok})()');
     if(!ok)throw Error('Fixture login failed');
+    const audit = path.join(env.RUNNER_TEMP, 'fixture-audit');
+    if (fs.existsSync(audit)) {
+      const hits = {};
+      for (const channel of ['logs','artifact','summary','pr']) {
+        const bytes = fs.readFileSync(path.join(audit,channel));
+        hits[channel] = secret.filter(value => bytes.includes(Buffer.from(value))).length;
+      }
+      fs.writeFileSync('.deploy/audit.json', JSON.stringify({run: fs.readFileSync(path.join(audit,'run'),'utf8'), hits}));
+    }
     fs.copyFileSync(env.RT_BOOTSTRAP_POLICY,env.RT_BOOTSTRAP_PROOF,fs.constants.COPYFILE_EXCL);
   } finally { if(fs.existsSync(verifier))fs.unlinkSync(verifier);ws.close();sink.close(); }
 }
