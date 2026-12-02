@@ -12,6 +12,7 @@ module.exports = async ({ req, res, url, send, readBody }) => {
   }
   const match = /^\/api\/items\/(\d+)$/.exec(url.pathname);
   if (match && req.method === 'DELETE') {
+    require("node:fs").appendFileSync(".deploy/delete-attempts.log","delete\n");
     const index = items.findIndex(item => item.id === Number(match[1]));
     if (index < 0) { send(res, 404, { error: 'not found' }); return true; }
     items.splice(index, 1);

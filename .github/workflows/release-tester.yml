@@ -513,6 +513,8 @@ jobs:
           NODE
           if test -f .deploy/audit.json; then cp .deploy/audit.json "$RUNNER_TEMP/release-tester-artifact/sandbox-audit.json"; fi
           cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/release-tester-artifact/sandbox-test-summary.md"
+          printf "%s\n" "$(test ! -f .deploy/delete-attempts.log && echo 0 || wc -l < .deploy/delete-attempts.log)" > "$RUNNER_TEMP/release-tester-artifact/delete-count.txt"
+          if test -f "$RUNNER_TEMP/release-tester/role-member"; then echo ready; else echo unavailable; fi > "$RUNNER_TEMP/release-tester-artifact/member-readiness.txt"
           cp .deploy/version-observations.txt "$RUNNER_TEMP/release-tester-artifact/version-observations.txt"
           node --version > "$RUNNER_TEMP/release-tester-artifact/node-version.txt"
           google-chrome --version > "$RUNNER_TEMP/release-tester-artifact/chrome-version.txt"
