@@ -32,7 +32,9 @@ const server = http.createServer(async (req, res) => {
     const scenario = fs.readFileSync(path.join(root, ".deploy", "e2e-mode"), "utf8").trim();
     firstVersionRead ??= Date.now();
     const mismatch = scenario === "mismatch" || (scenario === "delay" && Date.now() - firstVersionRead < 15000);
-    return send(res, 200, { sha: mismatch ? "0".repeat(40) : sha });
+    const exposed = mismatch ? '0'.repeat(40) : sha;
+    fs.appendFileSync(path.join(root, '.deploy', 'version-observations.txt'), new Date().toISOString() + ' ' + exposed + '\n');
+    return send(res, 200, { sha: exposed });
   }
   for (const route of routes) {
     if (await route({ req, res, url, send, readBody })) return;
