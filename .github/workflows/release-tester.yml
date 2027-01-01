@@ -305,7 +305,8 @@ jobs:
           fs.writeFileSync(path.join(work, 'mcp.json'), JSON.stringify({mcpServers: servers}));
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
-          const codexConfig = ['approval_policy = "never"', '[sandbox_workspace_write]', 'network_access = true'];
+          const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
             'take_snapshot', 'click', 'fill', 'fill_form', 'press_key', 'handle_dialog', 'upload_file',
@@ -315,7 +316,8 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
-              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"');
+              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
+              'startup_timeout_sec = 60');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';

@@ -69,7 +69,9 @@ Claude와 Codex의 공통 옵션이다. GitHub Free 개인·조직의 비공개 
 3. 실행 workflow의 트리거는 `workflow_dispatch`만 남기고 `target_sha`를 필수로 설정한다. `Schedule Full: off`, `Mode: report-only`를 사용하고 예시의 `## Release Gate` 절을 생략한다. publish 권한은 `actions: read`, `statuses: write`만 둔다. 예외 승인 workflow는 생성 시 resolve job을 `if: ${{ false }}`로 비활성화한다.
 4. 기본 브랜치에서 환경·종류·승인한 SHA로 dispatch한다. resolve는 비공개 여부, 기본 브랜치, 수동 이벤트, 고정 SHA와 입력 SHA 및 환경 브랜치 HEAD의 일치를 검사한다. checkout은 검증한 SHA를 사용한다. 결과 context는 `release-tester/manual/<종류>/<환경>`이다. PR 제안과 운영 릴리즈 게이트 연결은 자동 배포 검증에서 사용한다.
 
-Codex의 **ChatGPT 계정 인증**을 선택하면 test job에는 조직에서 승인한 전용 비공개 Linux runner를 지정한다. runner 운영자가 신뢰하는 별도 CI 세션을 안전하게 복원하고 갱신본을 보관할 수 있어야 한다. 같은 세션을 쓰는 작업을 직렬화하고 checkout, 에이전트 도구, 로그 및 artifact에서 인증 저장소에 접근할 수 없도록 격리한다. runner 라벨만으로 이러한 조건을 보장할 수 없다. 계정 인증을 위한 runner 구성과 세션 보관 방법은 관리자와 확인한 뒤 적용한다. API 키를 사용하는 기존 Codex 템플릿과 Claude의 OAuth 설정은 각 호스트의 인증 절차를 따른다. [OpenAI의 비공개 CI 계정 인증 지침](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
+Codex 템플릿에는 `OPENAI_API_KEY`가 필요하다. 고정한 `openai/codex-action`은 키가 없으면 모델을 부르기 전에 실패하므로, 이 템플릿으로는 **ChatGPT 계정 인증**을 쓸 수 없다. 계정 인증이 꼭 필요하면 이 action을 쓰지 않는 workflow를 따로 만들어야 하고, 이 스킬은 그 구성을 제공하지 않는다.
+
+따로 만들 때는 조직에서 승인한 전용 비공개 Linux runner를 지정한다. runner 운영자가 신뢰하는 별도 CI 세션을 안전하게 복원하고 갱신본을 보관할 수 있어야 한다. 같은 세션을 쓰는 작업을 직렬화하고 checkout, 에이전트 도구, 로그 및 artifact에서 인증 저장소에 접근할 수 없도록 격리한다. runner 라벨만으로 이러한 조건을 보장할 수 없다. 계정 인증을 위한 runner 구성과 세션 보관 방법은 관리자와 확인한 뒤 적용한다. Claude의 OAuth 설정은 해당 호스트의 인증 절차를 따른다. [OpenAI의 비공개 CI 계정 인증 지침](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
 
 ## 로그인 준비
 

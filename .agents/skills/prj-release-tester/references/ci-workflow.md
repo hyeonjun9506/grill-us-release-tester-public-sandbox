@@ -274,7 +274,8 @@ jobs:
           fs.writeFileSync(path.join(work, 'mcp.json'), JSON.stringify({mcpServers: servers}));
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
-          const codexConfig = ['approval_policy = "never"', '[sandbox_workspace_write]', 'network_access = true'];
+          const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
             'take_snapshot', 'click', 'fill', 'fill_form', 'press_key', 'handle_dialog', 'upload_file',
@@ -284,7 +285,8 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
-              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"');
+              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
+              'startup_timeout_sec = 60');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';
@@ -405,6 +407,8 @@ jobs:
 ## Codex step
 
 `@@SKILL_INVOCATION@@`을 `$prj-release-tester`로 바꾼다. 이 호출과 실행 정보를 함께 `prompt`로 전달한다. 로컬 Codex CLI 0.172.0에서 설치된 스킬 본문이 첫 모델 요청에 포함되는 것을 확인했다.
+
+Codex는 기본으로 브라우저 서버를 1초만 기다린 뒤 첫 도구 목록을 만든다. 새 runner에서는 `npx`가 패키지를 받는 동안 그 시간이 지나 브라우저 도구가 빠진다. 공통 YAML이 만드는 `config.toml`의 `mcp_optional_startup_grace_ms = 0`과 `startup_timeout_sec = 60`은 서버가 준비될 때까지 최대 60초 기다리게 한다.
 
 ~~~yaml
       - name: Run Codex release test

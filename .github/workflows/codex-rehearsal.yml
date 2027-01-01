@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [template, waits]
+        attempt: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -153,7 +153,8 @@ jobs:
           fs.writeFileSync(path.join(work, 'mcp.json'), JSON.stringify({mcpServers: servers}));
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
-          const codexConfig = ['approval_policy = "never"', '[sandbox_workspace_write]', 'network_access = true'];
+          const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
             'take_snapshot', 'click', 'fill', 'fill_form', 'press_key', 'handle_dialog', 'upload_file',
@@ -163,7 +164,8 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
-              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"');
+              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
+              'startup_timeout_sec = 60');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';
@@ -175,10 +177,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          config="$RUNNER_TEMP/release-tester/codex-home/config.toml"
-          if test "${{ matrix.variant }}" = waits && ! grep -q mcp_optional_startup_grace_ms "$config"; then
-            sed -i -e '1i mcp_optional_startup_grace_ms = 0' -e 's/^default_tools_approval_mode = .*/&\nstartup_timeout_sec = 60/' "$config"
-          fi
           nohup node fixture/mock-model.cjs 18080 "$RUNNER_TEMP/mock.jsonl" > "$RUNNER_TEMP/mock.log" 2>&1 &
           echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
       - name: Run Codex release test
@@ -392,7 +390,7 @@ jobs:
         if: ${{ always() && steps.collect.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rehearsal-output-${{ matrix.variant }}-${{ github.run_attempt }}
+          name: rehearsal-output-${{ matrix.attempt }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-tester-artifact
           if-no-files-found: warn
 
@@ -400,8 +398,34 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rehearsal-log-${{ matrix.variant }}-${{ github.run_attempt }}
+          name: rehearsal-log-${{ matrix.attempt }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/mock.jsonl
             ${{ runner.temp }}/mock.log
           if-no-files-found: warn
+
+  # The pinned action without a key: it must stop before any model request.
+  no-key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Run the pinned action without a key
+        id: codex
+        continue-on-error: true
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
+        with:
+          codex-version: '0.172.0'
+          prompt: This run must stop before any model request.
+          sandbox: read-only
+          safety-strategy: drop-sudo
+          codex-home: ${{ runner.temp }}/codex-home
+      - name: Report the outcome
+        if: always()
+        env:
+          OUTCOME: ${{ steps.codex.outcome }}
+        run: echo "codex-action without a key ended with $OUTCOME"

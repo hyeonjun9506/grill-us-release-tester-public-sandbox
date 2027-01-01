@@ -26,15 +26,18 @@ const steps = [
   ['production-blocked', call('default', 'navigate_page', {type: 'url', url: 'https://prod.example.invalid/', timeout: 8000})],
   ['evidence', call('default', 'navigate_page', {type: 'url', url: origin + '/notice.html'}) +
     shell('mkdir -p release-tester-out/evidence') +
-    call('default', 'take_screenshot', {filePath: 'release-tester-out/evidence/rehearsal.png'}) +
+    call('default', 'take_screenshot', {filePath: 'release-tester-out/evidence/direct.png'}) +
+    call('default', 'take_screenshot', {filePath: '/tmp/rt-rehearsal.png'}) +
     call('default', 'list_console_messages', {}) + call('default', 'list_network_requests', {}) +
-    shell('ls -la release-tester-out release-tester-out/evidence')],
+    shell('mv /tmp/rt-rehearsal.png release-tester-out/evidence/rehearsal.png && ls -la release-tester-out/evidence')],
   ['audits', `// @exec: {"yield_time_ms": 120000}\n` + call('default', 'lighthouse_audit', {mode: 'snapshot'}) +
     call('default', 'performance_start_trace', {reload: true, autoStop: true})],
-  ['contract', shell('node -e ' + JSON.stringify("const fs=require('fs'),sha=require('child_process').execSync('git rev-parse HEAD').toString().trim();" +
-    "fs.writeFileSync('release-tester-out/report.md','# Rehearsal report');" +
-    "fs.writeFileSync('release-tester-out/result.json',JSON.stringify({schemaVersion:1,runKind:'full',environment:'dev',targetSha:sha,baseSha:null,rangeExpanded:false,verdict:'Pass'," +
-    "counts:{pass:1,fail:0,flaky:0,notTested:0,blocked:0},cases:[{id:'rehearsal',status:'pass',reason:null}],releasedActions:[],injectedInstructionsFound:0,caseFilesWritten:[]}))") + ' && echo contract-written')],
+  ['contract', shell('node -e ' + JSON.stringify("const fs=require('fs'),out='release-tester-out/',sha=require('child_process').execSync('git rev-parse HEAD').toString().trim();" +
+    "const image=require('crypto').createHash('sha256').update(fs.readFileSync(out+'evidence/rehearsal.png')).digest('hex');" +
+    "fs.writeFileSync(out+'evidence/reviewed-images.json',JSON.stringify([{caseId:'rehearsal',file:'rehearsal.png',sha256:image}]));" +
+    "fs.writeFileSync(out+'report.md','# Rehearsal report');" +
+    "fs.writeFileSync(out+'result.json',JSON.stringify({schemaVersion:1,runKind:'full',environment:'dev',targetSha:sha,baseSha:null,rangeExpanded:false,verdict:'Fail'," +
+    "counts:{pass:0,fail:1,flaky:0,notTested:0,blocked:0},cases:[{id:'rehearsal',status:'fail',reason:'stand-in failure'}],releasedActions:[],injectedInstructionsFound:0,caseFilesWritten:[]}))") + ' && echo contract-written')],
 ];
 let turn = 0, waits = 0, began = 0;
 const write = entry => fs.appendFileSync(logFile, JSON.stringify(entry) + '\n');
