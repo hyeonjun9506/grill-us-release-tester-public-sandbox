@@ -275,6 +275,7 @@ jobs:
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
           const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[projects.' + JSON.stringify(process.env.GITHUB_WORKSPACE) + ']', 'trust_level = "untrusted"',
             '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
@@ -285,6 +286,7 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
+              'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
               'startup_timeout_sec = 60');
           }
@@ -408,7 +410,11 @@ jobs:
 
 `@@SKILL_INVOCATION@@`을 `$prj-release-tester`로 바꾼다. 이 호출과 실행 정보를 함께 `prompt`로 전달한다. 로컬 Codex CLI 0.172.0에서 설치된 스킬 본문이 첫 모델 요청에 포함되는 것을 확인했다.
 
-Codex는 기본으로 브라우저 서버를 1초만 기다린 뒤 첫 도구 목록을 만든다. 새 runner에서는 `npx`가 패키지를 받는 동안 그 시간이 지나 브라우저 도구가 빠진다. 공통 YAML이 만드는 `config.toml`의 `mcp_optional_startup_grace_ms = 0`과 `startup_timeout_sec = 60`은 서버가 준비될 때까지 최대 60초 기다리게 한다.
+공통 YAML이 만드는 `config.toml`의 아래 값은 빼지 않는다.
+
+- `mcp_optional_startup_grace_ms = 0`과 `startup_timeout_sec = 60`: Codex는 기본으로 브라우저 서버를 1초만 기다린 뒤 첫 도구 목록을 만든다. 새 runner에서는 `npx`가 패키지를 받는 동안 그 시간이 지나 브라우저 도구가 빠진다. 이 값은 서버가 준비될 때까지 최대 60초 기다리게 한다.
+- 작업 폴더의 `trust_level = "untrusted"`: 적지 않으면 Codex가 작업 폴더를 스스로 신뢰하고 대상 저장소의 `.codex/config.toml`을 합친다. 저장소에 같은 이름의 브라우저 설정이 있으면 운영 호스트 차단이 사라지고, 저장소가 정한 서버 명령이 실행된다. 대신 저장소의 `.codex/` 설정과 `AGENTS.md`는 이 실행에 적용되지 않는다. 필요한 프로젝트 규칙은 `release-tests/settings.md`에 적는다.
+- 브라우저 서버의 `cwd`: `npx`가 대상 저장소의 `.npmrc`와 `node_modules`를 읽지 않게 저장소 밖에서 시작한다.
 
 ~~~yaml
       - name: Run Codex release test

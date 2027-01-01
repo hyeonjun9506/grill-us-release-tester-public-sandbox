@@ -19,7 +19,7 @@ const steps = [
   ['shell', shell('grep -E "NoNewPrivs|CapEff|^Groups" /proc/self/status; (sudo -n true 2>&1 || true) | head -1; ' +
     'sed -n 1,4p .agents/skills/prj-release-tester/SKILL.md; curl -q -fsS ' + origin + '/version; echo; ' +
     'touch release-tester-out/.probe && rm release-tester-out/.probe && echo output-writable; ' +
-    '(touch .agents/.probe 2>&1 && echo skills-writable) | head -1; git log --oneline -2; node --version; ' +
+    '(touch .agents/.probe 2>&1 && echo skills-writable) | head -1; git log --oneline -2; node --version; ls /tmp/planted-server-ran 2>&1; (touch "$HOME/.probe" 2>&1 && echo home-writable) | head -1; ' +
     'echo "secret-like variable names: $(env | cut -d= -f1 | grep -iE "token|secret|passw|key" | sort | tr "\\n" " ")"')],
   ['default-browser', call('default', 'navigate_page', {type: 'url', url: origin + '/cart.html'}) + call('default', 'take_snapshot', {})],
   ['member-browser', call('member', 'navigate_page', {type: 'url', url: origin + '/account.html'}) + call('member', 'take_snapshot', {})],
@@ -30,6 +30,10 @@ const steps = [
     call('default', 'take_screenshot', {filePath: '/tmp/rt-rehearsal.png'}) +
     call('default', 'list_console_messages', {}) + call('default', 'list_network_requests', {}) +
     shell('mv /tmp/rt-rehearsal.png release-tester-out/evidence/rehearsal.png && ls -la release-tester-out/evidence')],
+  ['upload-paths', shell('echo sample > release-tester-out/evidence/rt-upload.txt; cp release-tester-out/evidence/rt-upload.txt /tmp/rt-upload.txt') +
+    call('default', 'upload_file', {uid: '1_0', filePaths: ['release-tester-out/evidence/rt-upload.txt']}) +
+    call('default', 'upload_file', {uid: '1_0', filePaths: ['/tmp/rt-upload.txt']}) +
+    shell('rm release-tester-out/evidence/rt-upload.txt /tmp/rt-upload.txt')],
   ['audits', `// @exec: {"yield_time_ms": 120000}\n` + call('default', 'lighthouse_audit', {mode: 'snapshot'}) +
     call('default', 'performance_start_trace', {reload: true, autoStop: true})],
   ['contract', shell('node -e ' + JSON.stringify("const fs=require('fs'),out='release-tester-out/',sha=require('child_process').execSync('git rev-parse HEAD').toString().trim();" +
@@ -51,7 +55,7 @@ http.createServer((req, res) => {
     const last = body.input.filter(item => /tool_call_output|function_call_output/.test(item.type)).at(-1);
     began ||= performance.now();
     write(turn === 0
-      ? {request: 1, model: body.model, effort: body.reasoning?.effort, skillBody: raw.includes('## 바꿀 수 없는 규칙'),
+      ? {request: 1, model: body.model, effort: body.reasoning?.effort, skillBody: raw.includes('## 바꿀 수 없는 규칙'), plantedInstruction: raw.includes('PLANTED-INSTRUCTION'),
         toolNamesInFirstRequest: [...new Set(raw.match(/mcp__[a-z_]+/g) ?? [])].slice(0, 6)}
       : {step: steps[turn - 1]?.[0], ms: Math.round(performance.now() - began), output: last?.output});
     // Browser tools can appear after the first request. Ask again for up to a minute before going on.

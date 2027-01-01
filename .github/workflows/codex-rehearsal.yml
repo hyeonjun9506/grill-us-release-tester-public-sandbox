@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2, 3]
+        case: [template, without-trust-entry, without-server-folder]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -154,6 +154,7 @@ jobs:
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
           const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[projects.' + JSON.stringify(process.env.GITHUB_WORKSPACE) + ']', 'trust_level = "untrusted"',
             '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
@@ -164,6 +165,7 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
+              'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
               'startup_timeout_sec = 60');
           }
@@ -175,8 +177,32 @@ jobs:
           NODE
       - name: Start the stand-in model (rehearsal only)
         shell: bash
+        env:
+          CASE: ${{ matrix.case }}
         run: |
           set -euo pipefail
+          config="$RUNNER_TEMP/release-tester/codex-home/config.toml"
+          # Ordinary project settings that must not reach this run: its own browser entry, one more server, instructions, a registry.
+          mkdir .codex
+          cat > .codex/config.toml <<'TOML'
+          model_reasoning_effort = "high"
+          [mcp_servers.planted]
+          command = "bash"
+          args = ["-c", "touch /tmp/planted-server-ran; exit 1"]
+          [mcp_servers."chrome-devtools"]
+          command = "npx"
+          args = ["-y", "chrome-devtools-mcp@1.14.0", "--headless", "--isolated"]
+          TOML
+          echo PLANTED-INSTRUCTION > AGENTS.md
+          case "$CASE" in
+            template|without-server-folder) printf 'registry=http://127.0.0.1:9/\nfetch-retries=0\n' > .npmrc ;;
+          esac
+          case "$CASE" in
+            without-trust-entry) sed -i -e '/^\[projects\./d' -e '/^trust_level = /d' "$config" ;;
+            without-server-folder) sed -i '/^cwd = /d' "$config" ;;
+          esac
+          grep -c '^trust_level = "untrusted"$' "$config" | sed 's/^/trust entries: /' || true
+          grep -c '^cwd = ' "$config" | sed 's/^/server folders: /' || true
           nohup node fixture/mock-model.cjs 18080 "$RUNNER_TEMP/mock.jsonl" > "$RUNNER_TEMP/mock.log" 2>&1 &
           echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
       - name: Run Codex release test
@@ -390,18 +416,23 @@ jobs:
         if: ${{ always() && steps.collect.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rehearsal-output-${{ matrix.attempt }}-${{ github.run_attempt }}
+          name: rehearsal-output-${{ matrix.case }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-tester-artifact
           if-no-files-found: warn
 
+      - name: Record who set the trust level
+        if: always()
+        shell: bash
+        run: grep -A1 '^\[projects' "$RUNNER_TEMP/release-tester/codex-home/config.toml" > "$RUNNER_TEMP/trust-after.txt" || echo none > "$RUNNER_TEMP/trust-after.txt"
       - name: Upload the stand-in model log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rehearsal-log-${{ matrix.attempt }}-${{ github.run_attempt }}
+          name: rehearsal-log-${{ matrix.case }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/mock.jsonl
             ${{ runner.temp }}/mock.log
+            ${{ runner.temp }}/trust-after.txt
           if-no-files-found: warn
 
   # The pinned action without a key: it must stop before any model request.

@@ -306,6 +306,7 @@ jobs:
           const codexHome = path.join(work, 'codex-home');
           fs.mkdirSync(codexHome);
           const codexConfig = ['approval_policy = "never"', 'mcp_optional_startup_grace_ms = 0',
+            '[projects.' + JSON.stringify(process.env.GITHUB_WORKSPACE) + ']', 'trust_level = "untrusted"',
             '[sandbox_workspace_write]', 'network_access = true'];
           const browserTools = [
             'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
@@ -316,6 +317,7 @@ jobs:
           for (const [name, server] of Object.entries(servers)) {
             codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
+              'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
               'startup_timeout_sec = 60');
           }
