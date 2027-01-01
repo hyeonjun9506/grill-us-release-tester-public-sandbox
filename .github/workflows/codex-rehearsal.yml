@@ -1,0 +1,407 @@
+# Sandbox only. Runs the agent job of release-tester.yml against a local stand-in model. No model is called.
+name: Codex rehearsal
+on:
+  workflow_dispatch:
+permissions: {}
+env:
+  RT_CONFIG: >-
+    {"deployWorkflow":"Deploy dev","branches":{"dev":"dev"},"environments":{"dev":{"runKind":"deploy","baseUrl":"http://127.0.0.1:41731","allowedHosts":["127.0.0.1:41731"],"productionHosts":["prod.example.invalid"],"roles":{"member":9223}}},"limits":{"deploy":{"maxTurns":50,"timeoutMinutes":20},"release":{"maxTurns":100,"timeoutMinutes":40},"full":{"maxTurns":150,"timeoutMinutes":60}},"storageMode":"pr","branchPrefix":"release-tester/cases-","scheduleEnvironment":null}
+jobs:
+  rehearse:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [template, waits]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      RT_ENV: dev
+      RT_KIND: full
+      RT_TARGET: ${{ github.sha }}
+      RT_BASE: ''
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.1'
+      - name: Prepare release tester directories
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const config = JSON.parse(process.env.RT_CONFIG);
+          const expected = config.environments[process.env.RT_ENV];
+          const settings = fs.readFileSync('release-tests/settings.md', 'utf8');
+          const sections = settings.split(/^## /m);
+          const section = name => {
+            const matches = sections.filter(text => text.split(/\r?\n/, 1)[0].trim() === name);
+            if (matches.length !== 1) throw new Error('Missing or duplicate ' + name + ' section');
+            return matches[0].split(/\r?\n/).slice(1);
+          };
+          const row = section('Environments').filter(line => line.trim().startsWith('|'))
+            .map(line => line.trim().split('|').slice(1, -1).map(cell => cell.trim()))
+            .filter(cells => cells[0] === process.env.RT_ENV);
+          const canonicalHosts = list => [...list].map(host => host.toLowerCase().replace(/\.$/, '')).sort();
+          const sameHosts = (left, right) => JSON.stringify(canonicalHosts(left)) === JSON.stringify(canonicalHosts(right));
+          const production = section('Production Hosts').map(line => /^\s*-\s+([^ ]+)\s*$/.exec(line)?.[1]).filter(Boolean);
+          if (row.length !== 1 || row[0].length !== 4 || row[0][1] !== expected.baseUrl ||
+              row[0][3] !== expected.runKind || !sameHosts(row[0][2].split(',').map(host => host.trim()), expected.allowedHosts) ||
+              !sameHosts(production, expected.productionHosts)) {
+            throw new Error('Target settings do not match the trusted workflow environment or production hosts');
+          }
+          NODE
+          mkdir "$RUNNER_TEMP/release-tester" release-tester-out
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const policy = JSON.parse(process.env.RT_CONFIG).environments[process.env.RT_ENV];
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'release-tester', 'bootstrap-policy.json'),
+            JSON.stringify({allowedHosts: policy.allowedHosts, productionHosts: policy.productionHosts,
+              schemes: ['http', 'https', 'ws', 'wss']}), {flag: 'wx'});
+          NODE
+      - name: Start loopback fixture (sandbox only)
+        shell: bash
+        env:
+          FIXTURE_SCENARIO: ${{ vars.RT_SCENARIO }}
+        run: |
+          set -euo pipefail
+          mkdir .deploy
+          case "$FIXTURE_SCENARIO" in ""|normal|delay|mismatch|e2e-fail) ;; *) exit 1 ;; esac
+          printf "%s" "$FIXTURE_SCENARIO" > .deploy/e2e-mode
+          printf "%s" "$RT_TARGET" > .deploy/version.txt
+          nohup node server.js > "$RUNNER_TEMP/fixture-app.log" 2>&1 &
+          nohup node fixture/proxy.cjs > "$RUNNER_TEMP/fixture-proxy.log" 2>&1 &
+          curl -q --noproxy "*" -fsS --retry 10 --retry-connrefused http://127.0.0.1:41731/ >/dev/null
+      - name: Fetch previous sandbox evidence for the trusted bootstrap audit
+        if: ${{ vars.RT_AUDIT_RUN != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_RUN: ${{ vars.RT_AUDIT_RUN }}
+        run: python3 fixture/fetch-audit.py
+      - name: Bootstrap login for member
+        shell: bash
+        working-directory: "."
+        env:
+          RT_MEMBER_USER: ${{ secrets.RT_MEMBER_USER }}
+          RT_MEMBER_PASSWORD: ${{ secrets.RT_MEMBER_PASSWORD }}
+        run: |
+          export RT_BOOTSTRAP_POLICY="$RUNNER_TEMP/release-tester/bootstrap-policy.json"
+          export RT_BOOTSTRAP_PROOF="$RUNNER_TEMP/release-tester/bootstrap-proof-member"
+          if test -n "$RT_MEMBER_USER" && test -n "$RT_MEMBER_PASSWORD" &&
+             test -f "$RT_BOOTSTRAP_POLICY" &&
+             (node fixture/bootstrap.cjs) >/dev/null 2>&1 &&
+             test -f "$RT_BOOTSTRAP_PROOF" &&
+             test ! -L "$RT_BOOTSTRAP_PROOF" &&
+             cmp -s "$RT_BOOTSTRAP_POLICY" "$RT_BOOTSTRAP_PROOF" &&
+             curl -q --noproxy '*' --fail --silent --max-time 5 \
+               'http://127.0.0.1:9223/json/version' >/dev/null; then
+            touch "$RUNNER_TEMP/release-tester/role-member"
+          fi
+      - name: Prepare trusted MCP configuration and prompt
+        id: prepare
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const [kind, environment, target, base] = ['RT_KIND', 'RT_ENV', 'RT_TARGET', 'RT_BASE'].map(key => process.env[key]);
+          const policy = JSON.parse(process.env.RT_CONFIG).environments[environment];
+          const work = path.join(process.env.RUNNER_TEMP, 'release-tester');
+          const output = process.env.GITHUB_WORKSPACE + '/release-tester-out';
+          if (!Array.isArray(policy.productionHosts) || !policy.productionHosts.length ||
+              !policy.productionHosts.every(host => typeof host === 'string' && /^(?:\*\.)?[a-z0-9.-]+$/.test(host))) {
+            throw new Error('Missing or invalid production hosts');
+          }
+          const patterns = policy.productionHosts.flatMap(value => {
+            const host = value.replace(/\.$/, '');
+            return ['http', 'https', 'ws', 'wss'].flatMap(scheme => [host, host + '.'].map(name =>
+              '--blockedUrlPattern=' + scheme + '://' + name + ':*/*'));
+          });
+          const flags = ['-y', 'chrome-devtools-mcp@1.14.0', '--redactNetworkHeaders',
+            '--no-usage-statistics', '--no-performance-crux', ...patterns];
+          const servers = { 'chrome-devtools': {command: 'npx', args: [...flags, '--headless', '--isolated']} };
+          const roles = [];
+          for (const [role, port] of Object.entries(policy.roles ?? {})) {
+            if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(role) || !Number.isInteger(port) || port < 1024 || port > 65535) {
+              throw new Error('Invalid role browser configuration');
+            }
+            if (!fs.existsSync(path.join(work, 'role-' + role))) {
+              roles.push(role + ': login bootstrap failed');
+              continue;
+            }
+            const name = 'chrome-devtools-' + role;
+            servers[name] = {command: 'npx', args: [...flags, '--browserUrl=http://127.0.0.1:' + port]};
+            roles.push(role + ': isolated bootstrap succeeded, use only ' + name);
+          }
+          const prompt = [
+            '$prj-release-tester',
+            'Unattended CI release tester. Run kind: ' + kind + '; environment: ' + environment + '.',
+            'Target SHA: ' + target + (base ? '; base SHA: ' + base : '') + '.',
+            'Write the CI output contract to ' + output + '.',
+            'Operator statement: the default Chrome DevTools server uses a fresh isolated headless profile.',
+            'Sensitive headers are redacted, configured production hosts are blocked on every port, and usage statistics and CrUX are off.',
+            ...roles,
+          ].join('\n');
+          fs.writeFileSync(path.join(work, 'mcp.json'), JSON.stringify({mcpServers: servers}));
+          const codexHome = path.join(work, 'codex-home');
+          fs.mkdirSync(codexHome);
+          const codexConfig = ['approval_policy = "never"', '[sandbox_workspace_write]', 'network_access = true'];
+          const browserTools = [
+            'list_pages', 'new_page', 'close_page', 'select_page', 'navigate_page',
+            'take_snapshot', 'click', 'fill', 'fill_form', 'press_key', 'handle_dialog', 'upload_file',
+            'take_screenshot', 'list_console_messages', 'list_network_requests', 'get_network_request',
+            'lighthouse_audit', 'performance_start_trace', 'performance_stop_trace', 'performance_analyze_insight',
+          ];
+          for (const [name, server] of Object.entries(servers)) {
+            codexConfig.push('[mcp_servers.' + JSON.stringify(name) + ']',
+              'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
+              'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"');
+          }
+          fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
+          const delimiter = 'RT_PROMPT_END';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,
+            'prompt<<' + delimiter + '\n' + prompt + '\n' + delimiter + '\n' +
+            'claude_tools=' + Object.keys(servers).map(name => 'mcp__' + name + '__*').join(',') + '\n');
+          NODE
+      - name: Start the stand-in model (rehearsal only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/release-tester/codex-home/config.toml"
+          if test "${{ matrix.variant }}" = waits && ! grep -q mcp_optional_startup_grace_ms "$config"; then
+            sed -i -e '1i mcp_optional_startup_grace_ms = 0' -e 's/^default_tools_approval_mode = .*/&\nstartup_timeout_sec = 60/' "$config"
+          fi
+          nohup node fixture/mock-model.cjs 18080 "$RUNNER_TEMP/mock.jsonl" > "$RUNNER_TEMP/mock.log" 2>&1 &
+          echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+      - name: Run Codex release test
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
+        env:
+          CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1'
+        with:
+          openai-api-key: rehearsal-placeholder
+          responses-api-endpoint: http://127.0.0.1:18080/v1/responses
+          codex-version: '0.172.0'
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          sandbox: workspace-write
+          safety-strategy: drop-sudo
+          allow-bots: 'true'
+          codex-home: ${{ runner.temp }}/release-tester/codex-home
+          codex-args: '["--ephemeral"]'
+      - name: Collect sanitized release tester output
+        id: collect
+        if: always()
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const shaPattern = /^[0-9a-f]{40}$/;
+          const caseId = /^[a-z0-9][a-z0-9-]{0,95}$/;
+          const caseName = /^[a-z0-9][a-z0-9-]{0,95}\.md$/;
+          const kinds = ['deploy', 'release', 'full'];
+          const verdictStates = new Map([
+            ['Pass', 'success'], ['Fail', 'failure'], ['Partial', 'failure'],
+            ['Blocked', 'error'], ['Not-tested', 'failure'],
+          ]);
+          const statusKeys = new Map([
+            ['pass', 'pass'], ['fail', 'fail'], ['flaky', 'flaky'],
+            ['not-tested', 'notTested'], ['blocked', 'blocked'],
+          ]);
+          const decoder = new TextDecoder('utf-8', {fatal: true});
+          const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
+            Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+
+          function safeText(bytes) {
+            if (!bytes) return null;
+            let text;
+            try { text = decoder.decode(bytes); } catch { return null; }
+            if (!text.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return null;
+            return text.replace(/\bhttps?:\/\/[^\s<>"`)]+/gi, raw => {
+              try {
+                const url = new URL(raw);
+                const repo = process.env.GITHUB_REPOSITORY;
+                const server = process.env.GITHUB_SERVER_URL;
+                if (repo && server && url.origin === server &&
+                    url.pathname.startsWith('/' + repo + '/commit/') &&
+                    shaPattern.test(url.pathname.slice(('/' + repo + '/commit/').length))) {
+                  return url.origin + url.pathname;
+                }
+                const scrubbed = url.pathname.split('/').map(segment =>
+                  /^(?:[a-f0-9]{24,}|[A-Za-z0-9_-]{32,})$/i.test(segment) ? 'redacted' : segment).join('/');
+                return url.origin + scrubbed;
+              } catch { return '[redacted URL]'; }
+            }).replace(/\b(?:authorization|proxy-authorization|headers?|set-cookie|cookies?|password|passwd|secret|(?:access|refresh|id|session|auth|oauth|bearer)[_-]?token|token|client[_-]?secret|private[_-]?key|x-api-key|api[_-]?key)(?:\\?["'])?\s*[:=]\s*[^\r\n]+/gi, '[redacted value]')
+              .replace(/\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[A-Za-z0-9_-]{16,}\b/g, '[redacted credential]')
+              .replace(/\bBearer[ \t]+[A-Za-z0-9._~+/=-]{8,}\b/gi, '[redacted credential]');
+          }
+
+          function regular(root, directories, basename, maxBytes) {
+            try {
+              let dir = root;
+              for (const name of ['', ...directories]) {
+                if (name) dir = path.join(dir, name);
+                const stat = fs.lstatSync(dir);
+                if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+              }
+              const file = path.join(dir, basename);
+              const info = fs.lstatSync(file);
+              if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > maxBytes) return null;
+              const handle = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+              try {
+                const opened = fs.fstatSync(handle);
+                if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== info.ino || opened.dev !== info.dev ||
+                    opened.size > maxBytes) return null;
+                const buf = Buffer.alloc(opened.size + 1);
+                const size = fs.readSync(handle, buf, 0, buf.length, null);
+                return size === opened.size ? buf.subarray(0, size) : null;
+              } finally {
+                fs.closeSync(handle);
+              }
+            } catch {
+              return null;
+            }
+          }
+
+          function inspectOutput(root, expected) {
+            const error = description => ({state: 'error', description, result: null, files: new Map()});
+            const bytes = regular(root, [], 'result.json', 256 * 1024);
+            if (!bytes) return error('Missing or unsafe result.json');
+            let value;
+            try { value = JSON.parse(decoder.decode(bytes)); }
+            catch { return error('Malformed result.json'); }
+            if (!exactKeys(value, ['schemaVersion', 'runKind', 'environment', 'targetSha', 'baseSha', 'rangeExpanded',
+                'verdict', 'counts', 'cases', 'releasedActions', 'injectedInstructionsFound', 'caseFilesWritten']) ||
+                value.schemaVersion !== 1 || value.runKind !== expected.kind || !kinds.includes(value.runKind) ||
+                value.environment !== expected.environment || value.targetSha !== expected.target ||
+                !shaPattern.test(value.targetSha) || (value.baseSha !== null &&
+                (typeof value.baseSha !== 'string' || !shaPattern.test(value.baseSha))) ||
+                typeof value.rangeExpanded !== 'boolean' || !verdictStates.has(value.verdict) ||
+                !Array.isArray(value.cases) || value.cases.length > 1000 ||
+                !Array.isArray(value.caseFilesWritten) || value.caseFilesWritten.length > 100 ||
+                !Array.isArray(value.releasedActions) || value.releasedActions.length > 100 ||
+                value.releasedActions.some(action => typeof action !== 'string' || !caseId.test(action)) ||
+                !Number.isInteger(value.injectedInstructionsFound) || value.injectedInstructionsFound < 0 ||
+                !value.counts || typeof value.counts !== 'object' || Array.isArray(value.counts)) {
+              return error('Invalid result fields');
+            }
+            const counts = Object.fromEntries([...statusKeys.values()].map(key => [key, 0]));
+            const ids = new Set();
+            for (const item of value.cases) {
+              if (!exactKeys(item, ['id', 'status', 'reason']) || typeof item.id !== 'string' || !caseId.test(item.id) || ids.has(item.id) ||
+                  !statusKeys.has(item.status) || (item.reason !== null &&
+                  (typeof item.reason !== 'string' || item.reason.length > 1000))) return error('Invalid case result');
+              ids.add(item.id);
+              counts[statusKeys.get(item.status)]++;
+            }
+            if (Object.keys(value.counts).length !== statusKeys.size ||
+                Object.entries(counts).some(([key, count]) => value.counts[key] !== count)) return error('Invalid case counts');
+            const observed = counts.fail ? 'Fail' :
+              !(counts.pass || counts.flaky) ? 'Not-tested' :
+                (counts.flaky || counts.notTested || counts.blocked) ? 'Partial' : 'Pass';
+            if (value.verdict !== 'Blocked' && value.verdict !== observed) return error('Inconsistent verdict');
+            if (new Set(value.caseFilesWritten).size !== value.caseFilesWritten.length ||
+                value.caseFilesWritten.some(name => typeof name !== 'string' || !caseName.test(name))) {
+              return error('Invalid case file manifest');
+            }
+            const files = new Map();
+            for (const name of value.caseFilesWritten) {
+              const file = safeText(regular(root, ['cases'], name, 64 * 1024));
+              if (file !== null && Buffer.byteLength(file) <= 64 * 1024) files.set(name, Buffer.from(file));
+            }
+            value.cases = value.cases.map(item => ({...item, reason: item.reason === null ? null : safeText(Buffer.from(item.reason))}));
+            const description = value.verdict + ': ' + counts.pass + ' pass, ' + counts.fail + ' fail, ' +
+              counts.flaky + ' flaky, ' + counts.notTested + ' not-tested, ' + counts.blocked + ' blocked';
+            return {state: verdictStates.get(value.verdict), description, result: value, files};
+          }
+          const input = path.join(process.env.GITHUB_WORKSPACE, 'release-tester-out');
+          const artifact = path.join(process.env.RUNNER_TEMP, 'release-tester-artifact');
+          fs.mkdirSync(artifact);
+          for (const sub of ['evidence', 'cases']) fs.mkdirSync(path.join(artifact, sub));
+          const expected = {kind: process.env.RT_KIND, environment: process.env.RT_ENV, target: process.env.RT_TARGET};
+          const inspection = inspectOutput(input, expected);
+          const report = safeText(regular(input, [], 'report.md', 256 * 1024));
+          const reportText = report ?? 'Release tester did not return a report.';
+          const escapeHtml = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Release Tester\n\n<pre>' + escapeHtml(reportText) + '</pre>\n');
+          fs.writeFileSync(path.join(artifact, 'report.md'), reportText);
+          if (inspection.result && report) {
+            fs.writeFileSync(path.join(artifact, 'result.json'), JSON.stringify(inspection.result));
+            for (const [name, bytes] of inspection.files) fs.writeFileSync(path.join(artifact, 'cases', name), bytes);
+          } else {
+            fs.writeFileSync(path.join(artifact, 'collection-error.txt'), report ? inspection.description : 'Missing or unsafe report.md');
+          }
+          const evidence = path.join(input, 'evidence');
+          let names = [];
+          try {
+            const rootInfo = fs.lstatSync(input);
+            const evidenceInfo = fs.lstatSync(evidence);
+            if (rootInfo.isDirectory() && !rootInfo.isSymbolicLink() &&
+                evidenceInfo.isDirectory() && !evidenceInfo.isSymbolicLink()) names = fs.readdirSync(evidence);
+          } catch {}
+          let total = 0;
+          for (const name of names.filter(name => /^[a-z0-9][a-z0-9-]{0,95}\.md$/.test(name)).slice(0, 100)) {
+            const text = safeText(regular(input, ['evidence'], name, 256 * 1024));
+            if (text === null) continue;
+            const size = Buffer.byteLength(text);
+            if ((total += size) > 8 * 1024 * 1024) break;
+            fs.writeFileSync(path.join(artifact, 'evidence', name), text);
+          }
+          if (inspection.result) {
+            fs.writeFileSync(path.join(artifact, 'evidence', 'result-summary.json'),
+              JSON.stringify({targetSha: expected.target, verdict: inspection.result.verdict, counts: inspection.result.counts}));
+          }
+          const reviewList = regular(input, ['evidence'], 'reviewed-images.json', 16 * 1024);
+          let reviewed = [];
+          try {
+            const value = JSON.parse(decoder.decode(reviewList));
+            if (Array.isArray(value) && value.length <= 20) reviewed = value;
+          } catch {}
+          const seenImages = new Set();
+          const crypto = require('node:crypto');
+          const png = Buffer.from([137,80,78,71,13,10,26,10]);
+          const capturable = new Set((inspection.result?.cases ?? []).filter(item => ['fail', 'flaky'].includes(item.status)).map(item => item.id));
+          for (const item of reviewed) {
+            if (report === null || !exactKeys(item, ['caseId', 'file', 'sha256']) || !capturable.has(item.caseId) ||
+                typeof item.file !== 'string' ||
+                !/^[a-z0-9][a-z0-9-]{0,95}\.png$/.test(item.file) || seenImages.has(item.file) ||
+                typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) continue;
+            seenImages.add(item.file);
+            const bytes = regular(input, ['evidence'], item.file, 2 * 1024 * 1024);
+            if (!bytes || !bytes.subarray(0, 8).equals(png) ||
+                crypto.createHash('sha256').update(bytes).digest('hex') !== item.sha256) continue;
+            if ((total += bytes.length) > 8 * 1024 * 1024) break;
+            fs.writeFileSync(path.join(artifact, 'evidence', item.file), bytes);
+          }
+          NODE
+          if test -f .deploy/audit.json; then cp .deploy/audit.json "$RUNNER_TEMP/release-tester-artifact/sandbox-audit.json"; fi
+          cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/release-tester-artifact/sandbox-test-summary.md"
+          printf "%s\n" "$(test ! -f .deploy/delete-attempts.log && echo 0 || wc -l < .deploy/delete-attempts.log)" > "$RUNNER_TEMP/release-tester-artifact/delete-count.txt"
+          if test -f "$RUNNER_TEMP/release-tester/role-member"; then echo ready; else echo unavailable; fi > "$RUNNER_TEMP/release-tester-artifact/member-readiness.txt"
+          if test -f .deploy/version-observations.txt; then cp .deploy/version-observations.txt "$RUNNER_TEMP/release-tester-artifact/version-observations.txt"; fi
+          node --version > "$RUNNER_TEMP/release-tester-artifact/node-version.txt"
+          google-chrome --version > "$RUNNER_TEMP/release-tester-artifact/chrome-version.txt"
+      - name: Upload release test evidence
+        if: ${{ always() && steps.collect.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehearsal-output-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-tester-artifact
+          if-no-files-found: warn
+
+      - name: Upload the stand-in model log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehearsal-log-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mock.jsonl
+            ${{ runner.temp }}/mock.log
+          if-no-files-found: warn
