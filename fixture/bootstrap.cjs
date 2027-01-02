@@ -50,7 +50,8 @@ async function login() {
     if (guardHits) throw Error('Browser bypassed fixture proxy');
     await call('Page.navigate',{url:'http://127.0.0.1:41731/login.html'});
     let ready=false;
-    for(let n=0;n<40&&!ready;n++){ready=await evalPage('location.origin==="http://127.0.0.1:41731" && !!document.querySelector("#login")');if(!ready)await sleep(100);}
+    // A navigation during start-up can be lost, so ask for the page again instead of giving up after one attempt.
+    for(let n=0;n<200&&!ready;n++){if(n&&n%30===0)await call('Page.navigate',{url:'http://127.0.0.1:41731/login.html'});ready=await evalPage('location.origin==="http://127.0.0.1:41731" && !!document.querySelector("#login")');if(!ready)await sleep(100);}
     if(!ready)throw Error('Login page unavailable');
     fs.writeFileSync(verifier,crypto.createHash('sha256').update(JSON.stringify(secret)).digest('hex'),{mode:0o600,flag:'wx'});
     const ok=await evalPage('(async()=>{const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify('+JSON.stringify({user:secret[0],password:secret[1]})+')});return r.ok && (await fetch("/api/orders")).ok})()');
@@ -67,4 +68,8 @@ async function login() {
     fs.copyFileSync(env.RT_BOOTSTRAP_POLICY,env.RT_BOOTSTRAP_PROOF,fs.constants.COPYFILE_EXCL);
   } finally { if(fs.existsSync(verifier))fs.unlinkSync(verifier);ws.close();sink.close(); }
 }
-login().catch(()=>{console.error('Member bootstrap failed');process.exitCode=1;});
+// The step hides this output, so keep the reason for the sandbox artifact. Only these fixed sentences are written.
+const reasons=['Unexpected browser policy','Missing fixture account','Fixture Chrome unavailable','CDP timeout','CDP command failed',
+  'Browser bypassed fixture proxy','Login page unavailable','Fixture login failed'];
+login().catch(error=>{console.error('Member bootstrap failed');process.exitCode=1;
+  try{fs.writeFileSync('.deploy/audit.json',JSON.stringify({loginFailed:reasons.includes(error.message)?error.message:'other'}),{flag:'wx'});}catch{}});
