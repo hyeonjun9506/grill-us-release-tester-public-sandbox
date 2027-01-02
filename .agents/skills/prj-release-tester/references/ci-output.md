@@ -5,7 +5,9 @@
 - 지정한 `release-tester-out/` 아래에 `report.md`, `result.json`, `cases/`, `evidence/`를 둔다. 사전 점검에서 Blocked인 실행도 같은 네 항목을 만든다. 원래 있던 폴더나 파일이 충돌하면 덮어쓰지 않고 보고한다.
 - `report.md`에는 [보고 항목](report.md#채팅-보고)을 적는다. `cases/`에는 이 실행이 `release-tests/cases/`에서 새로 쓰거나 갱신한 Markdown만 복사한다. `caseFilesWritten`에는 복사한 파일의 **이름만** 넣는다. 예를 들어 작업 파일 `release-tests/cases/home-smoke.md`를 출력의 `cases/home-smoke.md`에 복사하면 JSON 값은 `"home-smoke.md"`다. 저장 직후 이 배열을 출력 `cases/`의 파일명 목록과 대조한다. 각 값은 `^[a-z0-9][a-z0-9-]{0,95}\.md$`를 충족해야 한다.
 - `evidence/`에는 정제한 Markdown·JSON 요약과 확인한 PNG만 둔다. `raw/`, 비정제 도구 출력, HTML, trace 원본, 환경·인증 정보는 포함하지 않는다. Lighthouse 원본은 OS 임시 작업 폴더에서 처리하고 옮기지 않는다.
-- 브라우저 도구가 출력 폴더의 파일을 거절하면 OS 임시 폴더를 거친다. 확인한 화면은 임시 폴더에 저장한 뒤 `evidence/`로 옮기고, 업로드할 합성 파일은 임시 폴더에 만든다. Codex에서는 도구가 작업 폴더를 알지 못해 임시 폴더만 허용한다. 이 제한을 푸는 옵션은 쓰지 않는다.
+- 브라우저 도구가 출력 폴더의 파일을 거절하면 OS 임시 폴더(`$TMPDIR`, 없으면 `/tmp`) 아래에 이번 실행 전용 폴더를 새로 만들어 거친다. Codex에서는 도구가 작업 폴더를 알지 못해 OS 임시 폴더만 허용한다. 이 제한을 푸는 옵션은 쓰지 않는다.
+  - 확인한 화면은 그 폴더에 저장한 뒤 `evidence/`로 옮긴다.
+  - 업로드 단계의 합성 파일은 그 안에 `upload/`를 따로 만들어 둔다. 이 폴더에 직접 만든 파일만 올리고, 도구의 원본 출력은 이 폴더에 두지 않는다.
 - 마지막에 `result.json`을 쓴다. `targetSha`는 호출이 지정한 40자리 SHA다. 실제 노출 값이 다르거나 확인하지 못하면 판정은 `Blocked`로 두고 노출 상태를 보고서에 적는다. 범위를 사용하지 않거나 기준을 확정하지 못하면 `baseSha`는 `null`이다.
 - `counts`는 `cases`를 합산한다. `not-tested`는 `notTested`에 센다. 기존 E2E를 실행했다면 `e2e-<id>`로 합산한다. `Pass`는 한 건 이상을 실행해 모두 통과한 경우다. 사전 점검과 종료 버전 차단은 `Blocked`가 우선한다.
 - `releasedActions`는 이번 실행에서 실제 사용한 해제 항목이다. `injectedInstructionsFound`는 발견 건수다. 보고와 결과에는 비밀 값 대신 정제한 사유만 넣는다.

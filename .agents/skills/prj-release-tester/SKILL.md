@@ -36,7 +36,7 @@ description: Test a deployed dev or test environment before a production release
 - `.memory`를 만들거나 고치지 않는다.
 - 도구를 설치하지 않는다. chrome-devtools-mcp를 쓸 수 없으면 다른 브라우저 도구로 대신하지 않고 Blocked로 끝낸다.
 - 검증할 때 작업 트리에는 케이스 파일만 쓰고 stage·commit하지 않는다. 대상 커밋을 가져오는 `git fetch` 말고는 Git 상태를 바꾸지 않는다. 기존 E2E 명령이 만든 파일은 [기존 E2E](references/run.md#기존-e2e)에 따라 보고한다.
-- 업로드 단계에는 증거 폴더에 만든 합성 파일만 쓴다. 저장소 파일과 사용자 파일은 올리지 않는다.
+- 업로드 단계에는 이번 실행이 증거 폴더에 만든 합성 파일만 쓴다. CI에서 도구가 그 폴더를 거절할 때만 [CI 출력 계약](references/ci-output.md)이 정한 업로드 폴더를 대신 쓴다. 저장소 파일과 사용자 파일은 올리지 않는다.
 
 ## 처음 설정
 

@@ -2,6 +2,8 @@
 
 공통 YAML의 `@@...@@`를 [처음 설정](setup.md#템플릿-조립)에 따라 채운다. `@@HOST_STEP@@`에는 선택한 호스트의 블록만 쓴다. `@@ROLE_STEPS@@`에는 준비가 있는 환경·역할의 step만 복제한다. 역할이 없으면 이 줄을 지운다. 다른 `@@...@@`는 아래 템플릿과 [게시 코드](ci-publish.md)의 해당 블록으로 채운다. 실행·게시 스크립트는 신뢰된 workflow에 인라인으로 둔다.
 
+에이전트 step 바로 앞에서 브라우저 도구를 미리 설치한다. 역할 서버까지 여러 서버가 동시에 `npx`로 처음 설치하면, 한쪽이 파일을 교체하는 사이 다른 서버가 시작하지 못할 수 있다. 서버 설정과 이 step의 버전을 함께 바꾼다.
+
 ## 공통 YAML
 
 ~~~yaml
@@ -288,7 +290,7 @@ jobs:
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
               'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
-              'startup_timeout_sec = 60');
+              'startup_timeout_sec = 60', 'env = { CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY = "1" }');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';
@@ -296,6 +298,10 @@ jobs:
             'prompt<<' + delimiter + '\n' + prompt + '\n' + delimiter + '\n' +
             'claude_tools=' + Object.keys(servers).map(name => 'mcp__' + name + '__*').join(',') + '\n');
           NODE
+      - name: Install the browser tool before its servers start
+        shell: bash
+        working-directory: ${{ runner.temp }}/release-tester
+        run: npx -y chrome-devtools-mcp@1.14.0 --version
       # @@HOST_STEP@@
       - name: Collect sanitized release tester output
         id: collect
@@ -408,19 +414,22 @@ jobs:
 
 ## Codex step
 
-`@@SKILL_INVOCATION@@`을 `$prj-release-tester`로 바꾼다. 이 호출과 실행 정보를 함께 `prompt`로 전달한다. 로컬 Codex CLI 0.172.0에서 설치된 스킬 본문이 첫 모델 요청에 포함되는 것을 확인했다.
+`@@SKILL_INVOCATION@@`을 `$prj-release-tester`로 바꾼다. 이 호출과 실행 정보를 함께 `prompt`로 전달한다. 아래 설정으로 GitHub runner의 Codex CLI 0.172.0에서 설치된 스킬 본문이 첫 모델 요청에 포함되는 것을 확인했다.
 
 공통 YAML이 만드는 `config.toml`의 아래 값은 빼지 않는다.
 
-- `mcp_optional_startup_grace_ms = 0`과 `startup_timeout_sec = 60`: Codex는 기본으로 브라우저 서버를 1초만 기다린 뒤 첫 도구 목록을 만든다. 새 runner에서는 `npx`가 패키지를 받는 동안 그 시간이 지나 브라우저 도구가 빠진다. 이 값은 서버가 준비될 때까지 최대 60초 기다리게 한다.
-- 작업 폴더의 `trust_level = "untrusted"`: 적지 않으면 Codex가 작업 폴더를 스스로 신뢰하고 대상 저장소의 `.codex/config.toml`을 합친다. 저장소에 같은 이름의 브라우저 설정이 있으면 운영 호스트 차단이 사라지고, 저장소가 정한 서버 명령이 실행된다. 대신 저장소의 `.codex/` 설정과 `AGENTS.md`는 이 실행에 적용되지 않는다. 필요한 프로젝트 규칙은 `release-tests/settings.md`에 적는다.
+- `mcp_optional_startup_grace_ms = 0`과 `startup_timeout_sec = 60`: Codex는 기본으로 브라우저 서버를 1초만 기다린 뒤 첫 도구 목록을 만든다. 서버가 그보다 늦게 준비되면 브라우저 도구가 빠진다. 이 값은 서버가 준비될 때까지 최대 60초 기다리게 한다. 시작하다 종료한 서버를 다시 띄우지는 않으므로, 미리 설치하는 step도 필요하다.
+- 작업 폴더의 `trust_level = "untrusted"`: 대상 저장소의 `.codex/` 설정을 읽지 않게 한다. 읽으면 저장소가 정한 MCP 서버 명령이 sandbox 밖에서 실행되고, 이름이 같은 브라우저 설정이 운영 호스트 차단을 덮는다. 고정한 Codex는 이 줄이 없어도 읽지 않지만, 0.166.0은 작업 폴더를 스스로 신뢰하고 읽었다. 버전을 바꿔도 막히도록 직접 적는다. 이 값을 쓰면 저장소의 `AGENTS.md`도 적용되지 않는다(고정한 Codex의 첫 모델 요청에서 확인했다). 필요한 프로젝트 규칙은 `release-tests/settings.md`의 `## Project Rules`에 적는다.
 - 브라우저 서버의 `cwd`: `npx`가 대상 저장소의 `.npmrc`와 `node_modules`를 읽지 않게 저장소 밖에서 시작한다.
+- 브라우저 서버의 `env`: 사용자 홈에 있는 브라우저 도구의 설정 파일을 읽지 않게 한다. 그 파일은 아래의 파일 위치 제한을 풀 수 있다. Codex는 step의 환경 변수를 서버에 넘기지 않으므로 여기에 적는다.
+
+브라우저 도구가 읽고 쓰는 파일 위치의 제한을 푸는 옵션(`--allowUnrestrictedPaths`, `--filesystemRoot`, `--workspace`)은 넣지 않는다. 출력 폴더에 저장하지 못할 때는 [CI 출력 계약](ci-output.md)의 임시 폴더를 쓴다.
+
+고정한 action은 이 step에서 Node 24를 다시 고른다. 브라우저 서버와 에이전트 셸은 공통 YAML의 24.11.1이 아니라 그 Node로 실행되고, 미리 설치한 패키지를 그대로 쓴다(24.22.3에서 확인했다).
 
 ~~~yaml
       - name: Run Codex release test
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
-        env:
-          CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1'
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: '0.172.0'

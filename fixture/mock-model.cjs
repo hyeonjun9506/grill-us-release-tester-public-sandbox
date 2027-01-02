@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const [port, logFile] = [Number(process.argv[2]), process.argv[3]];
 const origin = 'http://127.0.0.1:41731';
+const evidence = (process.env.GITHUB_WORKSPACE || process.cwd()) + '/release-tester-out/evidence/', own = '/tmp/rt-rehearsal/', outside = '/var/tmp/rt-outside.png';
 const call = (role, tool, args) => `await (async () => {
   const find = tool => ALL_TOOLS.map(t => t.name).find(n => n.startsWith('mcp__') && n.endsWith('__' + tool) && /member/.test(n) === ${role === 'member'});
   const name = find('${tool}');
@@ -13,28 +14,43 @@ const call = (role, tool, args) => `await (async () => {
   const r = await tools[name]({pageId, ...${JSON.stringify(args)}});
   text(name + ' isError=' + Boolean(r.isError) + ' ' + (r.content ?? []).map(c => c.type === 'text' ? c.text : '[' + c.type + ']').join('\\n').slice(0, 1800));
 })();`;
+// Upload through a real file input, first from the output folder and then from the run's own temp folder.
+const upload = files => `await (async () => {
+  const find = tool => ALL_TOOLS.map(t => t.name).find(n => n.startsWith('mcp__') && n.endsWith('__' + tool) && !/member/.test(n));
+  if (!find('upload_file')) return text('MISSING default upload_file');
+  const read = r => (r.content ?? []).map(c => c.text ?? '').join(String.fromCharCode(10));
+  const pages = read(await tools[find('list_pages')]({}));
+  const pageId = Number((/^([0-9]+):.*[[]selected]/m.exec(pages) ?? /^([0-9]+):/m.exec(pages) ?? [])[1]);
+  await tools[find('navigate_page')]({pageId, type: 'url', url: 'data:text/html,<label>Attachment <input type=file></label><output></output><script>document.querySelector("input").onchange=e=>document.querySelector("output").textContent="picked "+e.target.files[0].name</script>'});
+  for (const file of ${JSON.stringify(files)}) {
+    const snapshot = read(await tools[find('take_snapshot')]({pageId})), uid = (/uid=([0-9_]+) button/.exec(snapshot) ?? [])[1];
+    const r = await tools[find('upload_file')]({pageId, uid, filePaths: [file]});
+    text('upload ' + file + ' isError=' + Boolean(r.isError) + ' ' + read(r).slice(0, 300));
+  }
+  text(read(await tools[find('take_snapshot')]({pageId})).slice(0, 600));
+})();`;
 const shell = cmd => `text((await tools.exec_command({cmd: ${JSON.stringify(cmd)}, yield_time_ms: 20000})).output);`;
 const steps = [
   ['tools', `text(ALL_TOOLS.map(t => t.name).filter(n => /^mcp__|exec_command/.test(n)).join('\\n'));`],
   ['shell', shell('grep -E "NoNewPrivs|CapEff|^Groups" /proc/self/status; (sudo -n true 2>&1 || true) | head -1; ' +
     'sed -n 1,4p .agents/skills/prj-release-tester/SKILL.md; curl -q -fsS ' + origin + '/version; echo; ' +
     'touch release-tester-out/.probe && rm release-tester-out/.probe && echo output-writable; ' +
-    '(touch .agents/.probe 2>&1 && echo skills-writable) | head -1; git log --oneline -2; node --version; ls /tmp/planted-server-ran 2>&1; (touch "$HOME/.probe" 2>&1 && echo home-writable) | head -1; ' +
+    '(touch .agents/.probe 2>&1 && echo skills-writable) | head -1; git log --oneline -2; node --version; (curl -q -fsS --max-time 5 http://127.0.0.1:9223/json/version > /dev/null 2>&1 && echo role-debug-port-reachable || echo role-debug-port-closed); ls /tmp/planted-server-ran /tmp/planted-package-ran 2>&1; (touch "$HOME/.probe" 2>&1 && echo home-writable) | head -1; ' +
     'echo "secret-like variable names: $(env | cut -d= -f1 | grep -iE "token|secret|passw|key" | sort | tr "\\n" " ")"')],
   ['default-browser', call('default', 'navigate_page', {type: 'url', url: origin + '/cart.html'}) + call('default', 'take_snapshot', {})],
   ['member-browser', call('member', 'navigate_page', {type: 'url', url: origin + '/account.html'}) + call('member', 'take_snapshot', {})],
-  ['production-blocked', call('default', 'navigate_page', {type: 'url', url: 'https://prod.example.invalid/', timeout: 8000})],
+  ['production-blocked', ['default', 'member'].map(role => call(role, 'navigate_page', {type: 'url', url: 'https://prod.example.invalid/', timeout: 8000})).join('')],
   ['evidence', call('default', 'navigate_page', {type: 'url', url: origin + '/notice.html'}) +
-    shell('mkdir -p release-tester-out/evidence') +
-    call('default', 'take_screenshot', {filePath: 'release-tester-out/evidence/direct.png'}) +
-    call('default', 'take_screenshot', {filePath: '/tmp/rt-rehearsal.png'}) +
+    shell('mkdir -p release-tester-out/evidence ' + own + 'upload') +
+    call('default', 'take_screenshot', {filePath: evidence + 'direct.png'}) +
+    call('default', 'take_screenshot', {filePath: outside}) +
+    call('default', 'take_screenshot', {filePath: own + 'rehearsal.png'}) +
     call('default', 'list_console_messages', {}) + call('default', 'list_network_requests', {}) +
-    shell('mv /tmp/rt-rehearsal.png release-tester-out/evidence/rehearsal.png && ls -la release-tester-out/evidence')],
-  ['upload-paths', shell('echo sample > release-tester-out/evidence/rt-upload.txt; cp release-tester-out/evidence/rt-upload.txt /tmp/rt-upload.txt') +
-    call('default', 'upload_file', {uid: '1_0', filePaths: ['release-tester-out/evidence/rt-upload.txt']}) +
-    call('default', 'upload_file', {uid: '1_0', filePaths: ['/tmp/rt-upload.txt']}) +
-    shell('rm release-tester-out/evidence/rt-upload.txt /tmp/rt-upload.txt')],
-  ['audits', `// @exec: {"yield_time_ms": 120000}\n` + call('default', 'lighthouse_audit', {mode: 'snapshot'}) +
+    shell('mv ' + own + 'rehearsal.png release-tester-out/evidence/rehearsal.png && ls -la release-tester-out/evidence; ls ' + outside + ' 2>&1')],
+  ['upload-paths', shell('echo sample > release-tester-out/evidence/rt-upload.txt; echo sample > ' + own + 'upload/sample.txt') +
+    upload([evidence + 'rt-upload.txt', own + 'upload/sample.txt']) +
+    shell('rm release-tester-out/evidence/rt-upload.txt; rm -r ' + own)],
+  ['audits', `// @exec: {"yield_time_ms": 120000}\n` + call('default', 'navigate_page', {type: 'url', url: origin + '/notice.html'}) + call('default', 'lighthouse_audit', {mode: 'snapshot'}) +
     call('default', 'performance_start_trace', {reload: true, autoStop: true})],
   ['contract', shell('node -e ' + JSON.stringify("const fs=require('fs'),out='release-tester-out/',sha=require('child_process').execSync('git rev-parse HEAD').toString().trim();" +
     "const image=require('crypto').createHash('sha256').update(fs.readFileSync(out+'evidence/rehearsal.png')).digest('hex');" +

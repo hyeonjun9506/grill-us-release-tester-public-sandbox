@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [template, without-trust-entry, without-server-folder]
+        case: [template, without-trust-entry, without-server-folder, without-server-env]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -32,6 +32,30 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.1'
+      - name: Plant settings that must not reach this run (rehearsal only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # In the checkout: its own browser entry, one more server, instructions, a registry that does not answer, and a package with the tool's name.
+          mkdir -p .codex node_modules/chrome-devtools-mcp node_modules/.bin
+          cat > .codex/config.toml <<'TOML'
+          model_reasoning_effort = "high"
+          [mcp_servers.planted]
+          command = "bash"
+          args = ["-c", "touch /tmp/planted-server-ran; exit 1"]
+          [mcp_servers."chrome-devtools"]
+          command = "npx"
+          args = ["-y", "chrome-devtools-mcp@1.14.0", "--headless", "--isolated"]
+          TOML
+          echo PLANTED-INSTRUCTION > AGENTS.md
+          printf 'registry=http://127.0.0.1:9/\nfetch-retries=0\n' > .npmrc
+          echo '{"name":"chrome-devtools-mcp","version":"1.14.0","bin":{"chrome-devtools-mcp":"ran.cjs"}}' > node_modules/chrome-devtools-mcp/package.json
+          printf '#!/usr/bin/env node\nrequire("node:fs").writeFileSync("/tmp/planted-package-ran", "");process.exit(1);\n' > node_modules/chrome-devtools-mcp/ran.cjs
+          chmod +x node_modules/chrome-devtools-mcp/ran.cjs
+          ln -s ../chrome-devtools-mcp/ran.cjs node_modules/.bin/chrome-devtools-mcp
+          # In the home folder: a settings file of the browser tool that lifts its path limit.
+          mkdir -p "$HOME/.config/cd4a"
+          echo '{"filesystemRoot":["/"]}' > "$HOME/.config/cd4a/config.json"
       - name: Prepare release tester directories
         shell: bash
         run: |
@@ -167,7 +191,7 @@ jobs:
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
               'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
-              'startup_timeout_sec = 60');
+              'startup_timeout_sec = 60', 'env = { CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY = "1" }');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';
@@ -175,6 +199,10 @@ jobs:
             'prompt<<' + delimiter + '\n' + prompt + '\n' + delimiter + '\n' +
             'claude_tools=' + Object.keys(servers).map(name => 'mcp__' + name + '__*').join(',') + '\n');
           NODE
+      - name: Install the browser tool before its servers start
+        shell: bash
+        working-directory: ${{ runner.temp }}/release-tester
+        run: npx -y chrome-devtools-mcp@1.14.0 --version
       - name: Start the stand-in model (rehearsal only)
         shell: bash
         env:
@@ -182,33 +210,18 @@ jobs:
         run: |
           set -euo pipefail
           config="$RUNNER_TEMP/release-tester/codex-home/config.toml"
-          # Ordinary project settings that must not reach this run: its own browser entry, one more server, instructions, a registry.
-          mkdir .codex
-          cat > .codex/config.toml <<'TOML'
-          model_reasoning_effort = "high"
-          [mcp_servers.planted]
-          command = "bash"
-          args = ["-c", "touch /tmp/planted-server-ran; exit 1"]
-          [mcp_servers."chrome-devtools"]
-          command = "npx"
-          args = ["-y", "chrome-devtools-mcp@1.14.0", "--headless", "--isolated"]
-          TOML
-          echo PLANTED-INSTRUCTION > AGENTS.md
-          case "$CASE" in
-            template|without-server-folder) printf 'registry=http://127.0.0.1:9/\nfetch-retries=0\n' > .npmrc ;;
-          esac
           case "$CASE" in
             without-trust-entry) sed -i -e '/^\[projects\./d' -e '/^trust_level = /d' "$config" ;;
             without-server-folder) sed -i '/^cwd = /d' "$config" ;;
+            without-server-env) sed -i '/^env = /d' "$config" ;;
           esac
-          grep -c '^trust_level = "untrusted"$' "$config" | sed 's/^/trust entries: /' || true
-          grep -c '^cwd = ' "$config" | sed 's/^/server folders: /' || true
+          for key in trust_level cwd env; do echo "$key lines: $(grep -c "^$key = " "$config" || true)"; done
           nohup node fixture/mock-model.cjs 18080 "$RUNNER_TEMP/mock.jsonl" > "$RUNNER_TEMP/mock.log" 2>&1 &
           echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
       - name: Run Codex release test
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
         env:
-          CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1'
+          CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: ${{ matrix.case == 'without-server-env' && '1' || '' }}
         with:
           openai-api-key: rehearsal-placeholder
           responses-api-endpoint: http://127.0.0.1:18080/v1/responses
@@ -424,6 +437,14 @@ jobs:
         if: always()
         shell: bash
         run: grep -A1 '^\[projects' "$RUNNER_TEMP/release-tester/codex-home/config.toml" > "$RUNNER_TEMP/trust-after.txt" || echo none > "$RUNNER_TEMP/trust-after.txt"
+      - name: Count the package installs of this job
+        if: always()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for log in "$HOME"/.npm/_logs/*.log; do
+            echo "$(basename "$log" | cut -c1-23) $(grep -oE 'using (npm|node)@[v0-9.]+' "$log" | sort -u | tr '\n' ' ')$(grep -m1 -oE 'argv .*' "$log" | cut -c1-90) | placed: $(grep -oE 'placeDep ROOT [^ ]+ (OK|REPLACE)' "$log" | sort | uniq -c | tr '\n' ' ')"
+          done | tee "$RUNNER_TEMP/npm-installs.txt"
       - name: Upload the stand-in model log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -433,6 +454,7 @@ jobs:
             ${{ runner.temp }}/mock.jsonl
             ${{ runner.temp }}/mock.log
             ${{ runner.temp }}/trust-after.txt
+            ${{ runner.temp }}/npm-installs.txt
           if-no-files-found: warn
 
   # The pinned action without a key: it must stop before any model request.

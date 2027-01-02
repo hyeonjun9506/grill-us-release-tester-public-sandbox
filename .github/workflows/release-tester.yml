@@ -319,7 +319,7 @@ jobs:
               'command = ' + JSON.stringify(server.command), 'args = ' + JSON.stringify(server.args),
               'cwd = ' + JSON.stringify(work),
               'enabled_tools = ' + JSON.stringify(browserTools), 'default_tools_approval_mode = "approve"',
-              'startup_timeout_sec = 60');
+              'startup_timeout_sec = 60', 'env = { CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY = "1" }');
           }
           fs.writeFileSync(path.join(codexHome, 'config.toml'), codexConfig.join('\n') + '\n', {mode: 0o600, flag: 'wx'});
           const delimiter = 'RT_PROMPT_END';
@@ -327,10 +327,12 @@ jobs:
             'prompt<<' + delimiter + '\n' + prompt + '\n' + delimiter + '\n' +
             'claude_tools=' + Object.keys(servers).map(name => 'mcp__' + name + '__*').join(',') + '\n');
           NODE
+      - name: Install the browser tool before its servers start
+        shell: bash
+        working-directory: ${{ runner.temp }}/release-tester
+        run: npx -y chrome-devtools-mcp@1.14.0 --version
       - name: Run Codex release test
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
-        env:
-          CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1'
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: '0.172.0'

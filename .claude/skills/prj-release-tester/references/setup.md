@@ -87,6 +87,7 @@ Codex 템플릿에는 `OPENAI_API_KEY`가 필요하다. 고정한 `openai/codex-
 
 - 추가할 모델 키와 테스트 계정 secret의 이름. 로그인 준비 명령은 프로젝트가 작성하며, 연결 계약과 템플릿 예시를 안내한다.
 - workflow 두 파일을 기본 브랜치에 둔다. 자동 배포는 환경 브랜치 보호를, 비공개 수동 검증은 고정 SHA를 확인한다. 사이트가 서비스별 검증용 SHA를 노출하는지 확인하고 선택한 스킬 설치본을 커밋한다.
+- Codex를 골랐다면 CI에서 저장소의 `AGENTS.md`가 적용되지 않는다. 지켜야 할 규칙을 `release-tests/settings.md`의 `## Project Rules`로 옮긴다.
 - `Mode: pr`이면 Actions의 PR 생성 허용 여부를 확인한다. 허용되지 않으면 작업 요약 및 artifact의 케이스를 사람이 적용한다.
 - 비공개 수동 검증의 완료 목록에는 수동 status 확인 방법을 적고 운영 게이트 연결과 예외 승인 안내는 생략한다.
 - 자동 배포 CI를 선택한 경우 운영 릴리즈에 `release-tester/release/<environment>`를 연결한다. 전용 App만 그 context를 게시한다면 branch protection에서 필수 status와 기대 App을 함께 선택할 수 있다. 동일한 Actions 발급 주체를 다른 workflow도 쓰는 경우에는 운영 배포 workflow에 아래 출처 확인을 넣는다. `TARGET_SHA`에는 실제 운영으로 올릴 40자리 SHA를 신뢰할 수 있는 앞 단계에서 넘긴다. 배포·full status는 릴리즈 차단에 쓰지 않는다.
